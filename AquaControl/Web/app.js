@@ -233,3 +233,9 @@ async function mapPage(){
  await load();
 }
 boot();
+fetch('/api/environment',{cache:'no-store'}).then(r=>r.ok?r.json():null).then(environment=>{
+ if(!environment?.demonstration)return;
+ const notice=document.createElement('div');notice.className='demonstration-banner';notice.setAttribute('role','note');
+ notice.textContent='DEMOSTRACIÓN · Clientes, medidores, GPS y evidencias ficticios. No intervenir servicios reales.';
+ document.body.append(notice);document.title+=' · Demostración';
+}).catch(()=>{});

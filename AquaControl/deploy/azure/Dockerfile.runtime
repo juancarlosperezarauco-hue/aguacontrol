@@ -1,0 +1,9 @@
+FROM mcr.microsoft.com/dotnet/aspnet:10.0-noble
+WORKDIR /app
+COPY --chown=app:app app/ ./
+USER root
+RUN mkdir -p /app/App_Data/sig-staging /home/app/.aspnet/DataProtection-Keys && chown -R app:app /app/App_Data /home/app
+USER app
+ENV ASPNETCORE_URLS=http://+:8080 ASPNETCORE_ENVIRONMENT=Production
+EXPOSE 8080
+ENTRYPOINT ["dotnet", "AquaControl.API.dll"]

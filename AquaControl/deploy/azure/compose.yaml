@@ -1,0 +1,80 @@
+name: aquacontrol
+services:
+  database:
+    image: mcr.microsoft.com/mssql/server:2022-latest
+    restart: unless-stopped
+    env_file:
+      - ./shared/secrets/sql.env
+    environment:
+      ACCEPT_EULA: Y
+      MSSQL_PID: Developer
+      MSSQL_MEMORY_LIMIT_MB: 2048
+    volumes:
+      - sql-data:/var/opt/mssql
+      - ./shared/sql-backups:/var/opt/mssql/backup
+    networks:
+      - backend
+    mem_limit: 3g
+    cpus: 1.5
+    healthcheck:
+      test: ["CMD-SHELL", "SQLCMDPASSWORD=\"$$MSSQL_SA_PASSWORD\" /opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -C -b -Q 'SELECT 1' -o /dev/null"]
+      interval: 15s
+      timeout: 10s
+      retries: 20
+      start_period: 40s
+    logging:
+      options:
+        max-size: 10m
+        max-file: '3'
+  web:
+    image: ${AQUA_IMAGE:?Configure AQUA_IMAGE}
+    build:
+      context: ${AQUA_RELEASE:?Configure AQUA_RELEASE}
+      dockerfile: Dockerfile.runtime
+    restart: unless-stopped
+    env_file:
+      - ./shared/secrets/app.env
+    environment:
+      ASPNETCORE_ENVIRONMENT: Production
+      ASPNETCORE_URLS: http://+:8080
+      ASPNETCORE_HTTPS_PORT: 443
+      AllowedHosts: ${AQUA_HOST:?Configure AQUA_HOST}
+      ReverseProxy__Address: 172.30.60.2
+      Storage__EvidencePath: /data/evidence
+      Sig__SourcePath: /data/sig
+      ASPNETCORE_TEMP: /tmp
+    volumes:
+      - ./shared/evidence:/data/evidence
+      - ${AQUA_RELEASE}/sig:/data/sig:ro
+      - ./shared/keys:/home/app/.aspnet/DataProtection-Keys
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=128m,uid=1654,gid=1654,mode=1777
+      - /app/App_Data/sig-staging:rw,noexec,nosuid,size=384m,uid=1654,gid=1654,mode=0700
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 1g
+    cpus: 1.0
+    depends_on:
+      database:
+        condition: service_healthy
+    networks:
+      backend: {}
+      edge:
+        ipv4_address: 172.30.60.10
+        aliases:
+          - aquacontrol-api
+    logging:
+      options:
+        max-size: 10m
+        max-file: '3'
+networks:
+  backend:
+    internal: true
+  edge:
+    external: true
+    name: aquacontrol_edge
+volumes:
+  sql-data: {}

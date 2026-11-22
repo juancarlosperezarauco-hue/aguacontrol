@@ -9,8 +9,17 @@ using Microsoft.AspNetCore.RateLimiting;
 using System.Security.Claims;
 using System.Text.Json;
 using System.Threading.RateLimiting;
+using Microsoft.AspNetCore.HttpOverrides;
+using System.Net;
+using Microsoft.AspNetCore.StaticFiles;
 
 var builder=WebApplication.CreateBuilder(args);
+// Only the explicitly configured TLS proxy may forward the client IP and scheme.
+var reverseProxy=builder.Configuration["ReverseProxy:Address"];
+if(!string.IsNullOrWhiteSpace(reverseProxy)){
+ if(!IPAddress.TryParse(reverseProxy,out var proxyAddress))throw new InvalidOperationException("ReverseProxy:Address debe ser una dirección IP válida.");
+ builder.Services.Configure<ForwardedHeadersOptions>(o=>{o.ForwardedHeaders=ForwardedHeaders.XForwardedFor|ForwardedHeaders.XForwardedProto;o.ForwardLimit=1;o.KnownIPNetworks.Clear();o.KnownProxies.Clear();o.KnownProxies.Add(proxyAddress);});
+}
 var fieldRules=builder.Configuration.GetSection("FieldVisit").Get<FieldRules>()??new();
 if(fieldRules.MaxDistanceMeters is <20 or >1000||fieldRules.MaxAccuracyMeters is <5 or >200||fieldRules.MaxAgeSeconds is <10 or >120)throw new InvalidOperationException("Configuración FieldVisit fuera de límites.");
 builder.Services.AddSingleton(fieldRules);builder.Services.AddScoped<IStreetNetwork,StreetNetwork>();builder.Services.AddScoped<RoutingService>();
@@ -33,6 +42,7 @@ if(args.Contains("--init")||args.Contains("--schema")||args.Contains("--import-s
  if(args.Contains("--validate-sig")){var path=Environment.GetEnvironmentVariable("AQUA_SIG_REPORT")??throw new InvalidOperationException("Defina AQUA_SIG_REPORT.");var report=await scope.ServiceProvider.GetRequiredService<GeoService>().Validate();await File.WriteAllTextAsync(path,JsonSerializer.Serialize(report,new JsonSerializerOptions{WriteIndented=true,PropertyNamingPolicy=JsonNamingPolicy.CamelCase}));Console.WriteLine("Informe SIG: "+Path.GetFullPath(path));}
  return;
 }
+if(!string.IsNullOrWhiteSpace(reverseProxy))app.UseForwardedHeaders();
 if(!app.Environment.IsDevelopment()){app.UseHsts();app.UseHttpsRedirection();}
 app.Use(async(c,next)=>{c.Response.Headers["X-Content-Type-Options"]="nosniff";c.Response.Headers["Referrer-Policy"]="same-origin";c.Response.Headers["Content-Security-Policy"]="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https://server.arcgisonline.com https://*.basemaps.cartocdn.com https://*.tile.opentopomap.org; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'";try{await next();}catch(Exception ex){if(c.Response.HasStarted)throw;var code=ex switch{BusinessException=>400,UnauthorizedAccessException=>403,DbUpdateConcurrencyException=>409,DbUpdateException=>409,AntiforgeryValidationException=>400,JsonException=>400,_=>500};if(code==500)app.Logger.LogError(ex,"Error {Trace}",c.TraceIdentifier);c.Response.StatusCode=code;await c.Response.WriteAsJsonAsync(new{error=code==500?"Error interno. Consulte el identificador en bitácora.":ex is DbUpdateException?"Conflicto de integridad: registro duplicado, referencia inválida o cambio concurrente.":ex.Message,trace=c.TraceIdentifier});}});
 app.UseAuthentication();app.UseAuthorization();app.UseRateLimiter();
@@ -41,7 +51,9 @@ var webRoot=Path.GetFullPath(Path.Combine(app.Environment.ContentRootPath,"Web")
 if(!Directory.Exists(webRoot))webRoot=Path.GetFullPath(Path.Combine(app.Environment.ContentRootPath,"../../Web"));
 if(!Directory.Exists(webRoot))webRoot=Path.Combine(AppContext.BaseDirectory,"wwwroot");
 app.UseDefaultFiles(new DefaultFilesOptions{FileProvider=new Microsoft.Extensions.FileProviders.PhysicalFileProvider(webRoot)});
-app.UseStaticFiles(new StaticFileOptions{FileProvider=new Microsoft.Extensions.FileProviders.PhysicalFileProvider(webRoot)});
+var contentTypes=new FileExtensionContentTypeProvider();contentTypes.Mappings[".apk"]="application/vnd.android.package-archive";
+app.UseStaticFiles(new StaticFileOptions{FileProvider=new Microsoft.Extensions.FileProviders.PhysicalFileProvider(webRoot),ContentTypeProvider=contentTypes});
+app.MapGet("/api/environment",()=>Results.Ok(new{demonstration=builder.Configuration.GetValue<bool>("Presentation:Demo")}));
 app.MapGet("/api/auth/csrf",(HttpContext c,IAntiforgery f)=>Results.Ok(new{token=f.GetAndStoreTokens(c).RequestToken}));
 app.MapPost("/api/auth/login",async(LoginRequest r,HttpContext c,SecurityService security)=>{var user=await security.Login(r.Login,r.Password);if(user==null)return Results.Json(new{error="Usuario o contraseña incorrectos, o cuenta bloqueada."},statusCode:401);var identity=new ClaimsIdentity(new[]{new Claim(ClaimTypes.NameIdentifier,user.Id.ToString()),new Claim(ClaimTypes.Name,user.Name),new Claim("sv",user.SecurityVersion.ToString())},CookieAuthenticationDefaults.AuthenticationScheme);await c.SignInAsync(new ClaimsPrincipal(identity));return Results.Ok(new{user.Name,user.MustChangePassword});}).RequireRateLimiting("login");
 app.MapPost("/api/auth/logout",async(HttpContext c)=>{await c.SignOutAsync();return Results.Ok();}).RequireAuthorization();
