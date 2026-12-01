@@ -1,12 +1,12 @@
 'use strict';
 let directAssignmentSeed;
-function prepareDirectAssignment(code,status){directAssignmentSeed={query:code,kind:status==='CORTADA'?'RECONEXION':status==='PENDIENTE_CORTE'?'CORTE':'LECTURA'};location.hash='assignments';}
+function prepareDirectAssignment(code,status){directAssignmentSeed={query:code,kind:['PENDIENTE','PENDIENTE_INSTALACION','EN_INSTALACION'].includes(status)?'INSTALACION':status==='CORTADA'?'RECONEXION':status==='PENDIENTE_CORTE'?'CORTE':'LECTURA'};location.hash='assignments';}
 async function assignmentsPage(){
  await loadLookup();if(map){map.remove();map=null;}if(!can('orders.manage'))throw Error('Su perfil no puede asignar trabajos.');
  const initial=directAssignmentSeed;directAssignmentSeed=null;
  $('#content').innerHTML=intro('Asignaciones desde el mapa','Seleccione servicios, revise el recorrido y cree las órdenes al guardar.',act('Usar órdenes existentes',existingAssignmentsPage,'secondary'))+
  `<div class="scope-planning"><section class="card"><form id="direct-form" class="card-body scope-form">
- <label for="direct-kind">Trabajo<select id="direct-kind"><option value="CORTE">Corte</option><option value="RECONEXION">Reconexión</option><option value="LECTURA">Lectura de consumo</option></select></label>
+ <label for="direct-kind">Trabajo<select id="direct-kind">${routeKindOptions()}</select></label>
  <label for="direct-type">Tipo de trabajo configurado<select id="direct-type" required></select></label>
  <label for="direct-operator">Operario<select id="direct-operator" required></select></label>
  <label for="direct-supervisor">Supervisor<select id="direct-supervisor" required>${(lookup.users??[]).filter(u=>u.supervisor).map(u=>`<option value="${u.id}" ${u.id===me.id?'selected':''}>${esc(u.name)}</option>`).join('')}</select></label>
@@ -35,9 +35,9 @@ async function assignmentsPage(){
  const configure=()=>{
   searchGeneration++;rows=[];selected.clear();page=1;invalidate();draw();$('#direct-next').hidden=true;
   const kind=$('#direct-kind').value,reader=kind==='LECTURA';$('#direct-period-label').hidden=!reader;
-  $('#direct-type').innerHTML=(lookup.types??[]).filter(t=>t.active&&(reader?t.code==='LECTURA':t.effect===kind)).map(t=>`<option value="${t.id}">${esc(t.name)}</option>`).join('');
+  $('#direct-type').innerHTML=(lookup.types??[]).filter(t=>routeTypeMatches(t,kind)).map(t=>`<option value="${t.id}">${esc(t.name)}</option>`).join('');
   $('#direct-operator').innerHTML='<option value="">Seleccionar operario…</option>'+(lookup.users??[]).filter(u=>reader?u.reader:u.technician).map(u=>`<option value="${u.id}">${esc(u.name)}</option>`).join('');
-  $('#direct-hint').textContent=kind==='CORTE'?'Requiere aviso vigente, deuda habilitada y medidor instalado. No crea avisos ni habilita cortes por seleccionar puntos.':kind==='RECONEXION'?'Solo servicios cortados con medidor, sin otra reconexión abierta.':'Solo servicios activos con medidor instalado y sin lectura del período ni otra lectura abierta.';
+  $('#direct-hint').textContent=kind==='INSTALACION'?'Servicios pendientes de instalación sin medidor instalado. El técnico registra el medidor en campo.':kind==='MANTENIMIENTO'?'Servicios con medidor instalado, activos, pendientes de corte o cortados; sin otro mantenimiento abierto.':kind==='CORTE'?'Requiere aviso vigente, deuda habilitada y medidor instalado. No crea avisos ni habilita cortes por seleccionar puntos.':kind==='RECONEXION'?'Solo servicios cortados con medidor, sin otra reconexión abierta.':'Solo servicios activos con medidor instalado y sin lectura del período ni otra lectura abierta.';
  };
  if(initial)$('#direct-kind').value=initial.kind;configure();
  $('#direct-kind').onchange=configure;$('#direct-period').onchange=configure;

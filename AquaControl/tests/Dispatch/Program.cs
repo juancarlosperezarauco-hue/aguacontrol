@@ -73,6 +73,57 @@ var reconnectRequest=Request(cut.connection.Id,"RECONEXION",reconnectType.Id,tec
 await Finish(tech,reconnectStop.OrderId,cut.meter,7);Check((await service.Get<Connection>(cut.connection.Id)).Status=="ACTIVA","Reconexión completa restaura el servicio y cierra la orden");
 var changed=await Service();var changedRequest=Request(changed.connection.Id,"LECTURA",readingType.Id,reader.Id);var changedPreview=await direct.Preview(supervisor,changedRequest);changed.connection.Address="FICTICIO dato actualizado";await db.SaveChangesAsync();
 var countBefore=await db.Set<WorkOrder>().CountAsync();await Denied(()=>direct.Save(supervisor,new(changedRequest,changedPreview.PreviewHash)),"Cambio posterior a la vista previa exige recalcular");Check(await db.Set<WorkOrder>().CountAsync()==countBefore,"No quedan órdenes parciales ante un cambio concurrente");
+
+// Installation and maintenance use different eligibility rules despite sharing Effect=NINGUNO.
+var installType=await db.Set<WorkType>().SingleAsync(t=>t.Code=="INSTALACION");var maintenanceType=await db.Set<WorkType>().SingleAsync(t=>t.Code=="MANTENIMIENTO");var repairType=await db.Set<WorkType>().SingleAsync(t=>t.Code=="REPARACION");
+var installService=await Service("PENDIENTE_INSTALACION",false);
+installService.installation.Start=DateTime.UtcNow.AddMonths(-3);installService.installation.End=DateTime.UtcNow.AddMonths(-1);db.Add(installService.installation);await db.SaveChangesAsync();
+var installRequest=Request(installService.connection.Id,"INSTALACION",installType.Id,tech.Id);
+var eligible=JsonSerializer.SerializeToElement(await direct.Eligible(supervisor,"INSTALACION",null,installService.connection.Code));
+Check(eligible.GetProperty("items").EnumerateArray().Any(i=>i.GetProperty("connectionId").GetInt32()==installService.connection.Id&&i.GetProperty("meter").GetString()=="Sin medidor instalado"),"Busca instalaciones pendientes sin medidor vigente aunque tengan historial cerrado");
+await Denied(()=>direct.Preview(supervisor,installRequest with{OperatorId=reader.Id}),"No asigna instalaciones al operario de lecturas");
+await Denied(()=>direct.Preview(supervisor,installRequest with{WorkTypeId=maintenanceType.Id}),"No confunde tipos con efecto NINGUNO");
+await Denied(()=>direct.Preview(supervisor,installRequest with{ConnectionIds=[active.connection.Id]}),"No crea instalación sobre un servicio ya instalado");
+await Denied(()=>direct.Preview(supervisor,installRequest with{ConnectionIds=[pending.connection.Id]}),"Un estado pendiente no permite duplicar un medidor instalado");
+var installationBefore=await db.Set<MeterInstallation>().CountAsync();var installPreview=await direct.Preview(supervisor,installRequest);
+Check(await db.Set<MeterInstallation>().CountAsync()==installationBefore,"Calcular la ruta no instala ni activa el servicio");
+var installRoute=await direct.Save(supervisor,new(installRequest,installPreview.PreviewHash));var installStop=await db.Set<RouteStop>().SingleAsync(s=>s.RouteId==installRoute.Id);
+Check(installRoute.Kind=="INSTALACION"&&(await Order(installStop.OrderId)).WorkTypeId==installType.Id&&await db.Set<Assignment>().AnyAsync(a=>a.OrderId==installStop.OrderId&&a.OperatorId==tech.Id&&a.End==null),"Guarda ruta y orden de instalación para el técnico");
+Check((await direct.Save(supervisor,new(installRequest,installPreview.PreviewHash))).Id==installRoute.Id,"Reintentar una instalación no duplica ruta ni orden");
+await Denied(()=>direct.Preview(supervisor,installRequest with{RequestId=Guid.NewGuid()}),"Rechaza otra instalación abierta del mismo servicio");
+var technicalRoutes=JsonSerializer.SerializeToElement(await routing.Routes(tech));var readerRoutes=JsonSerializer.SerializeToElement(await routing.Routes(reader));
+Check(technicalRoutes.EnumerateArray().Any(r=>r.GetProperty("Id").GetInt32()==installRoute.Id)&&!readerRoutes.EnumerateArray().Any(r=>r.GetProperty("Id").GetInt32()==installRoute.Id),"La API móvil entrega la instalación solo al técnico asignado");
+await State(tech,installStop.OrderId,"EN_CAMINO");await State(tech,installStop.OrderId,"EN_EJECUCION");
+await service.InstallMeter(tech,installService.connection.Id,installService.meter.Id,20,null);
+await Finish(tech,installStop.OrderId,installService.meter,20);
+Check((await service.Get<Connection>(installService.connection.Id)).Status=="ACTIVA"&&(await Order(installStop.OrderId)).Status=="CERRADA","Instalación completa registra medidor, evidencia, GPS y cierre");
+
+var maintenanceRequest=Request(installService.connection.Id,"MANTENIMIENTO",maintenanceType.Id,tech.Id);
+await Denied(()=>direct.Preview(supervisor,maintenanceRequest with{OperatorId=reader.Id}),"No asigna mantenimiento al lector");
+await Denied(()=>direct.Preview(supervisor,maintenanceRequest with{ConnectionIds=[noMeter.connection.Id]}),"Mantenimiento requiere medidor instalado");
+var inactive=await Service("BAJA_TOTAL");await Denied(()=>direct.Preview(supervisor,maintenanceRequest with{ConnectionIds=[inactive.connection.Id]}),"No planifica mantenimiento de un servicio dado de baja");
+var closedMaintenancePreview=await direct.Preview(supervisor,maintenanceRequest with{ConnectionIds=[disconnected.connection.Id]});
+Check(closedMaintenancePreview.Orders.Length==1,"Permite mantenimiento de medidores con agua cortada");
+var maintenancePreview=await direct.Preview(supervisor,maintenanceRequest);var maintenanceRoute=await direct.Save(supervisor,new(maintenanceRequest,maintenancePreview.PreviewHash));var maintenanceStop=await db.Set<RouteStop>().SingleAsync(s=>s.RouteId==maintenanceRoute.Id);
+await Denied(()=>direct.Preview(supervisor,maintenanceRequest with{RequestId=Guid.NewGuid()}),"No duplica mantenimientos abiertos");
+await Finish(tech,maintenanceStop.OrderId,installService.meter,20);
+Check((await Order(maintenanceStop.OrderId)).Status=="CERRADA"&&(await service.Get<Connection>(installService.connection.Id)).Status=="ACTIVA","Mantenimiento completo conserva el estado del servicio");
+var concurrent=await Service("PENDIENTE_INSTALACION",false);var concurrentRequest=installRequest with{RequestId=Guid.NewGuid(),ConnectionIds=[concurrent.connection.Id]};var concurrentPreview=await direct.Preview(supervisor,concurrentRequest);
+await service.InstallMeter(actor,concurrent.connection.Id,concurrent.meter.Id,0,null);var beforeConcurrent=await db.Set<WorkOrder>().CountAsync();
+await Denied(()=>direct.Save(supervisor,new(concurrentRequest,concurrentPreview.PreviewHash)),"Revalida si instalaron el medidor después de calcular");
+Check(await db.Set<WorkOrder>().CountAsync()==beforeConcurrent,"Cambio concurrente de instalación no deja órdenes parciales");
+
+var legacyTech=await User(RolePolicy.Technician,"tecnico-rutas");
+async Task<WorkOrder> Legacy(int typeId,int connectionId,int contractId){var o=await service.CreateOrder(supervisor,new(typeId,contractId,connectionId,supervisor.Id,"NORMAL",DateTime.UtcNow,-60.96,-16.38,"FICTICIO ruta de órdenes existentes",null));await service.Assign(supervisor,o.Id,new(legacyTech.Id,"FICTICIO",Convert.ToBase64String(o.Version)));return o;}
+var legacyInstallation=await Service("PENDIENTE_INSTALACION",false);var legacyInstall=await Legacy(installType.Id,legacyInstallation.connection.Id,legacyInstallation.contract.Id);
+var legacyMaint=await Legacy(maintenanceType.Id,active.connection.Id,active.contract.Id);var unrelated=await Legacy(repairType.Id,active.connection.Id,active.contract.Id);
+foreach(var (kind,orderId) in new[]{("INSTALACION",legacyInstall.Id),("MANTENIMIENTO",legacyMaint.Id)}){
+ var legacyRequest=new PlanRoute(legacyTech.Id,kind,0,-16.38,-60.961,"A_PIE");var legacyPreview=await routing.Preview(supervisor,legacyRequest);
+ Check(legacyPreview.Network.Stops.Length==1&&legacyPreview.Network.Stops[0].OrderId==orderId,"Órdenes existentes: separa "+kind+" de reparación y otras tareas NINGUNO");
+ var legacyRoute=await routing.Save(supervisor,new(legacyRequest,legacyPreview.PreviewHash));Check(legacyRoute.Kind==kind,"Órdenes existentes: guarda ruta de "+kind);
+}
+legacyInstallation.connection.Status="ACTIVA";await db.SaveChangesAsync();
+await Denied(()=>routing.Preview(supervisor,new(legacyTech.Id,"INSTALACION",0,-16.38,-60.961,"A_PIE")),"Una orden existente también revalida la elegibilidad del servicio");
 Console.WriteLine($"Pruebas de asignación directa: {count}. Base exclusiva AquaControlDispatchTests.");
 
 class FixtureNetwork:IStreetNetwork {

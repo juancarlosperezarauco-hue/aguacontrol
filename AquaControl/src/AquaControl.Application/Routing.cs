@@ -17,8 +17,22 @@ public record RoutePreview(PlanRoute Request,string PreviewHash,StreetPlan Netwo
 
 public class RoutingService(IData db,AquaService service,IStreetNetwork network) {
  static readonly string[] Pending=["PENDIENTE","ASIGNADA","REPROGRAMADA","EN_CAMINO"];
+ internal static void CheckKind(string kind)=>Require(kind is "CORTE" or "RECONEXION" or "LECTURA" or "INSTALACION" or "MANTENIMIENTO","Tipo de recorrido inválido.");
+ internal IQueryable<WorkOrder> MatchingOrders(string kind){
+  var byCode=kind is "LECTURA" or "INSTALACION" or "MANTENIMIENTO";
+  return db.Set<WorkOrder>().Where(o=>byCode?db.Set<WorkType>().Any(t=>t.Id==o.WorkTypeId&&t.Code==kind):o.Effect==kind);
+ }
+ internal async Task ValidateTechnicalOrders(IEnumerable<WorkOrder> orders,string kind){
+  if(kind is not ("INSTALACION" or "MANTENIMIENTO"))return;
+  foreach(var order in orders){
+   Require(order.ConnectionId.HasValue,"La ruta técnica requiere un servicio asociado a cada orden.");
+   var connection=await service.Get<Connection>(order.ConnectionId!.Value);
+   var installed=await (from i in db.Set<MeterInstallation>() join m in db.Set<Meter>() on i.MeterId equals m.Id where i.ConnectionId==connection.Id&&i.End==null select new{m.Active}).SingleOrDefaultAsync();
+   Require(kind=="INSTALACION"?installed==null&&connection.Status is "PENDIENTE" or "PENDIENTE_INSTALACION" or "EN_INSTALACION":installed!=null&&installed.Active&&connection.Status is "ACTIVA" or "PENDIENTE_CORTE" or "CORTADA",$"El servicio {connection.Code} ya no es elegible para {kind}. Revise la orden antes de planificar.");
+  }
+ }
  internal async Task CheckOperator(Actor a,int operatorId,string kind){
-  a.Require("orders.manage");Require(kind is "CORTE" or "RECONEXION" or "LECTURA","Tipo de recorrido inválido.");
+  a.Require("orders.manage");CheckKind(kind);
   var role=kind=="LECTURA"?RolePolicy.Reader:RolePolicy.Technician;
   Require(await (from ur in db.Set<UserRole>() join r in db.Set<Role>() on ur.RoleId equals r.Id join u in db.Set<User>() on ur.UserId equals u.Id where u.Id==operatorId&&u.Active&&r.Active&&r.Name==role select u.Id).AnyAsync(),"Seleccione un operario de la especialidad correspondiente.");
  }
@@ -28,7 +42,7 @@ public class RoutingService(IData db,AquaService service,IStreetNetwork network)
   Require(double.IsFinite(r.StartLatitude)&&double.IsFinite(r.StartLongitude)&&Math.Abs(r.StartLatitude)<=90&&Math.Abs(r.StartLongitude)<=180,"Marque un punto de partida válido.");
   Require(r.TravelMode is "VEHICULO" or "MOTO" or "A_PIE","Modo de traslado inválido.");
   var assigned=await db.Set<Assignment>().Where(x=>x.OperatorId==r.OperatorId&&x.End==null).Select(x=>x.OrderId).ToListAsync();
-  var matching=db.Set<WorkOrder>().Where(o=>r.Kind=="LECTURA"?db.Set<WorkType>().Any(t=>t.Id==o.WorkTypeId&&t.Code=="LECTURA"):o.Effect==r.Kind);
+  var matching=MatchingOrders(r.Kind);
   var existing=await matching.Where(o=>assigned.Contains(o.Id)&&Pending.Contains(o.Status)).OrderBy(o=>o.Id).ToListAsync();
   Require(existing.Count<=50,"El operario tiene más de 50 pendientes: cierre trabajos antes de planificar otra ruta.");
   var candidates=await matching.Where(o=>(o.Status=="PENDIENTE"||o.Status=="REPROGRAMADA")&&o.SupervisorId!=r.OperatorId&&!db.Set<Assignment>().Any(x=>x.OrderId==o.Id&&x.End==null)).OrderBy(o=>o.ScheduledAt).ThenBy(o=>o.Id).Take(200).ToListAsync();
@@ -36,6 +50,7 @@ public class RoutingService(IData db,AquaService service,IStreetNetwork network)
   var needed=Math.Min(r.AdditionalCount,50-existing.Count);
   var additional=candidates.OrderBy(o=>Math.Pow(o.Latitude-r.StartLatitude,2)+Math.Pow((o.Longitude-r.StartLongitude)*Math.Cos(r.StartLatitude*Math.PI/180),2)).Take(needed).ToList();
   var selected=existing.Concat(additional).ToList();Require(selected.Count>0,"No hay órdenes pendientes para esta selección. Cree primero las órdenes y sus avisos cuando correspondan.");
+  await ValidateTechnicalOrders(selected,r.Kind);
   var plan=await network.Plan(new(0,r.StartLatitude,r.StartLongitude),selected.Select(o=>new RoutePoint(o.Id,o.Latitude,o.Longitude)).ToArray(),r.TravelMode);
   var clients=await (from o in matching where selected.Select(x=>x.Id).Contains(o.Id) join c in db.Set<Contract>() on o.ContractId equals c.Id join cl in db.Set<Client>() on c.ClientId equals cl.Id select new{o.Id,cl.Name}).ToDictionaryAsync(x=>x.Id,x=>x.Name);
   var canonical=JsonSerializer.Serialize(new{r,plan.NetworkHash,orders=selected.OrderBy(x=>x.Id).Select(x=>new{x.Id,x.Status,x.Latitude,x.Longitude,x.ScheduledAt,Version=Convert.ToBase64String(x.Version)}),assignments=await db.Set<Assignment>().Where(x=>selected.Select(o=>o.Id).Contains(x.OrderId)&&x.End==null).OrderBy(x=>x.Id).Select(x=>new{x.Id,x.OrderId,x.OperatorId}).ToListAsync()});
@@ -47,7 +62,7 @@ public class RoutingService(IData db,AquaService service,IStreetNetwork network)
  public async Task<RoutePreview> Preview(Actor a,PlanRoute r)=>(await Prepare(a,r)).preview;
  public async Task<object> Options(Actor a,int operatorId,string kind){
   await CheckOperator(a,operatorId,kind);
-  var matching=db.Set<WorkOrder>().Where(o=>kind=="LECTURA"?db.Set<WorkType>().Any(t=>t.Id==o.WorkTypeId&&t.Code=="LECTURA"):o.Effect==kind);
+  var matching=MatchingOrders(kind);
   var pending=await matching.Where(o=>Pending.Contains(o.Status)&&db.Set<Assignment>().Any(x=>x.OrderId==o.Id&&x.OperatorId==operatorId&&x.End==null)).OrderBy(o=>o.ScheduledAt).Select(o=>new{o.Id,o.Number,o.Status}).ToListAsync();
   return new{pending,available=await matching.CountAsync(o=>(o.Status=="PENDIENTE"||o.Status=="REPROGRAMADA")&&o.SupervisorId!=operatorId&&!db.Set<Assignment>().Any(x=>x.OrderId==o.Id&&x.End==null))};
  }
