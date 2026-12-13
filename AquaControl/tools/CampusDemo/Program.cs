@@ -16,8 +16,8 @@ if(data.Points.Any(p=>!double.IsFinite(p.Latitude)||!double.IsFinite(p.Longitude
 var graph=new StreetGraph(data.Roads.Select(r=>new StreetLine(r.Coordinates.Select(p=>new Coordinate(p[0],p[1])).ToArray(),r.Oneway,r.Bridge,r.Tunnel,r.Highway is "footway" or "path" or "pedestrian" or "steps")).ToArray());
 var first=data.Points[0];var start=new RoutePoint(0,first.Latitude,first.Longitude);
 var plan=graph.Plan(start,data.Points.Select(p=>new RoutePoint(p.Number,p.Latitude,p.Longitude)).ToArray(),"A_PIE");
-if(plan.Stops.Length!=10||plan.DistanceMeters is <=0 or >10000)throw new Exception("No se confirmó un recorrido peatonal conectado para los diez puntos.");
-Console.WriteLine($"PASS: diez puntos de referencia y {data.Roads.Length} vías OSM, recorrido a pie {plan.DistanceMeters:F0} m. Ubicaciones sin validación física.");
+if(plan.Stops.Length!=10||plan.DistanceMeters is <=0 or >10000||!plan.IsOptimalOrder)throw new Exception("No se confirmó un recorrido peatonal óptimo para los diez puntos.");
+Console.WriteLine($"PASS: diez puntos de referencia y {data.Roads.Length} vías OSM, recorrido a pie {plan.DistanceMeters:F0} m; orden exacto {plan.OptimizationMethod}. Ubicaciones sin validación física.");
 if(args[0]=="--verify-data")return;
 var connection=Environment.GetEnvironmentVariable("ConnectionStrings__Aqua")??throw new Exception("Conexión requerida.");
 var database=new SqlConnectionStringBuilder(connection).InitialCatalog;

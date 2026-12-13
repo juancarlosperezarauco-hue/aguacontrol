@@ -124,8 +124,15 @@ foreach(var (kind,orderId) in new[]{("INSTALACION",legacyInstall.Id),("MANTENIMI
 }
 legacyInstallation.connection.Status="ACTIVA";await db.SaveChangesAsync();
 await Denied(()=>routing.Preview(supervisor,new(legacyTech.Id,"INSTALACION",0,-16.38,-60.961,"A_PIE")),"Una orden existente también revalida la elegibilidad del servicio");
+var methodService=await Service();var methodRequest=Request(methodService.connection.Id,"LECTURA",readingType.Id,reader.Id);var methodPreview=await direct.Preview(supervisor,methodRequest);
+network.Revision=1;var ordersBeforeMethod=await db.Set<WorkOrder>().CountAsync();
+await Denied(()=>direct.Save(supervisor,new(methodRequest,methodPreview.PreviewHash)),"Un cambio del optimizador invalida la vista previa directa");
+Check(await db.Set<WorkOrder>().CountAsync()==ordersBeforeMethod,"No crea órdenes al rechazar una vista previa de otra versión");
+network.Revision=0;var legacyMethodRequest=new PlanRoute(legacyTech.Id,"MANTENIMIENTO",0,-16.38,-60.961,"A_PIE");var legacyMethodPreview=await routing.Preview(supervisor,legacyMethodRequest);
+network.Revision=1;await Denied(()=>routing.Save(supervisor,new(legacyMethodRequest,legacyMethodPreview.PreviewHash)),"Un cambio del optimizador invalida la ruta de órdenes existentes");network.Revision=0;
 Console.WriteLine($"Pruebas de asignación directa: {count}. Base exclusiva AquaControlDispatchTests.");
 
 class FixtureNetwork:IStreetNetwork {
- public Task<StreetPlan> Plan(RoutePoint start,RoutePoint[] stops,string mode)=>Task.FromResult(new StreetGraph([new StreetLine([new(-60.962,-16.38),new(-60.95,-16.38)])]).Plan(start,stops,mode,"TEST-RED-ASIGNACION-DIRECTA"));
+ public int Revision {get;set;}
+ public Task<StreetPlan> Plan(RoutePoint start,RoutePoint[] stops,string mode){var plan=new StreetGraph([new StreetLine([new(-60.962,-16.38),new(-60.95,-16.38)])]).Plan(start,stops,mode,"TEST-RED-ASIGNACION-DIRECTA");return Task.FromResult(Revision==0?plan:plan with{OptimizationMethod=plan.OptimizationMethod+"-REV"+Revision});}
 }

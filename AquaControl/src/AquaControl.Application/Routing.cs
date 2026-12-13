@@ -9,7 +9,10 @@ namespace AquaControl.Application;
 
 public record RoutePoint(int Id,double Latitude,double Longitude);
 public record StreetStop(int OrderId,double Latitude,double Longitude,int Sequence,double DistanceMeters,double AccessMeters);
-public record StreetPlan(string NetworkHash,double[][] Path,StreetStop[] Stops,double DistanceMeters,string[] Warnings);
+public record StreetPlan(string NetworkHash,double[][] Path,StreetStop[] Stops,double DistanceMeters,string[] Warnings) {
+ public string OptimizationMethod {get;init;}="UNSPECIFIED";
+ public bool IsOptimalOrder {get;init;}
+}
 public interface IStreetNetwork { Task<StreetPlan> Plan(RoutePoint start,RoutePoint[] stops,string mode); }
 public record PlanRoute(int OperatorId,string Kind,int AdditionalCount,double StartLatitude,double StartLongitude,string TravelMode);
 public record SaveRoute(PlanRoute Plan,string PreviewHash);
@@ -53,7 +56,7 @@ public class RoutingService(IData db,AquaService service,IStreetNetwork network)
   await ValidateTechnicalOrders(selected,r.Kind);
   var plan=await network.Plan(new(0,r.StartLatitude,r.StartLongitude),selected.Select(o=>new RoutePoint(o.Id,o.Latitude,o.Longitude)).ToArray(),r.TravelMode);
   var clients=await (from o in matching where selected.Select(x=>x.Id).Contains(o.Id) join c in db.Set<Contract>() on o.ContractId equals c.Id join cl in db.Set<Client>() on c.ClientId equals cl.Id select new{o.Id,cl.Name}).ToDictionaryAsync(x=>x.Id,x=>x.Name);
-  var canonical=JsonSerializer.Serialize(new{r,plan.NetworkHash,orders=selected.OrderBy(x=>x.Id).Select(x=>new{x.Id,x.Status,x.Latitude,x.Longitude,x.ScheduledAt,Version=Convert.ToBase64String(x.Version)}),assignments=await db.Set<Assignment>().Where(x=>selected.Select(o=>o.Id).Contains(x.OrderId)&&x.End==null).OrderBy(x=>x.Id).Select(x=>new{x.Id,x.OrderId,x.OperatorId}).ToListAsync()});
+  var canonical=JsonSerializer.Serialize(new{r,plan.NetworkHash,plan.OptimizationMethod,plan.IsOptimalOrder,visitOrder=plan.Stops.Select(s=>new{s.OrderId,s.Sequence,s.DistanceMeters}),orders=selected.OrderBy(x=>x.Id).Select(x=>new{x.Id,x.Status,x.Latitude,x.Longitude,x.ScheduledAt,Version=Convert.ToBase64String(x.Version)}),assignments=await db.Set<Assignment>().Where(x=>selected.Select(o=>o.Id).Contains(x.OrderId)&&x.End==null).OrderBy(x=>x.Id).Select(x=>new{x.Id,x.OrderId,x.OperatorId}).ToListAsync()});
   var hash=Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(canonical)));
   var warnings=plan.Warnings.ToList();if(additional.Count<r.AdditionalCount)warnings.Add($"Solo se agregan {additional.Count} órdenes de las {r.AdditionalCount} solicitadas (disponibilidad y límite de 50 paradas).");
   plan=plan with{Warnings=warnings.ToArray()};
@@ -88,7 +91,7 @@ public class RoutingService(IData db,AquaService service,IStreetNetwork network)
    db.Set<RouteStop>().Add(new(){RouteId=route.Id,OrderId=order.Id,AssignmentId=assignment.Id,Sequence=stop.Sequence,DistanceMeters=stop.DistanceMeters,AccessMeters=stop.AccessMeters});
   }
   db.Set<Notification>().Add(new(){UserId=request.OperatorId,Message=$"Ruta #{route.Id}: {selected.Count} trabajos de {route.Kind}. Actualice la APK para ver el orden por vías."});
-  service.Audit(a,"ruta.guardar",route.Id.ToString(),$"Dijkstra · {selected.Count} paradas · {route.DistanceMeters:F0} m.");await db.SaveChangesAsync();return route;
+  service.Audit(a,"ruta.guardar",route.Id.ToString(),$"{street.OptimizationMethod} · {selected.Count} paradas · {route.DistanceMeters:F0} m.");await db.SaveChangesAsync();return route;
  }
 
  public async Task<object> Routes(Actor a){

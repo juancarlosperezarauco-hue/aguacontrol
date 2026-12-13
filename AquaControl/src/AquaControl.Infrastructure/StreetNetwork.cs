@@ -29,6 +29,7 @@ public class StreetGraph(StreetLine[] source) {
  record Segment(Coordinate A,Coordinate B,string Direction,string Level);
  record Arc(int To,double Cost);
  const double Earth=6371008.8;
+ public const int ExactStopLimit=12;
  public StreetPlan Plan(RoutePoint start,RoutePoint[] stops,string mode,string hash="TEST"){
   Require(stops.Length is >0 and <=50,"Seleccione entre 1 y 50 paradas.");
   Require(source.Length>0,"Red vial vacía.");
@@ -53,7 +54,8 @@ public class StreetGraph(StreetLine[] source) {
   Require(segments.Count>0,"Las vías no contienen segmentos utilizables.");
   var coordinates=new List<Coordinate>();var adjacency=new List<List<Arc>>();var nodes=new Dictionary<(long,long,string),int>();
   int Node(Coordinate c,string level){var key=Key(c);var nodeKey=(key.Item1,key.Item2,endpoints.Contains(key)?"ground":level);if(nodes.TryGetValue(nodeKey,out var found))return found;var id=coordinates.Count;coordinates.Add(c);adjacency.Add([]);nodes[nodeKey]=id;return id;}
-  var all=new[]{start}.Concat(stops).ToArray();var attachments=new (int segment,double t,Coordinate point,double distance)[all.Length];
+  // Stable indexing makes equal-cost solutions independent of selection order in the UI.
+  var all=new[]{start}.Concat(stops.OrderBy(s=>s.Id)).ToArray();var attachments=new (int segment,double t,Coordinate point,double distance)[all.Length];
   for(int p=0;p<all.Length;p++){
    var point=Project(new(all[p].Longitude,all[p].Latitude));double best=double.PositiveInfinity;int edge=-1;double at=0;Coordinate? closest=null;
    for(int i=0;i<segments.Count;i++){var s=segments[i];double dx=s.B.X-s.A.X,dy=s.B.Y-s.A.Y;double t=Math.Clamp(((point.X-s.A.X)*dx+(point.Y-s.A.Y)*dy)/(dx*dx+dy*dy),0,1);var q=new Coordinate(s.A.X+t*dx,s.A.Y+t*dy);var distance=q.Distance(point);if(distance<best){best=distance;edge=i;at=t;closest=q;}}
@@ -78,14 +80,50 @@ public class StreetGraph(StreetLine[] source) {
     if(weight>dist[u])continue;foreach(var arc in adjacency[u]){var next=weight+arc.Cost;if(next<dist[arc.To]){dist[arc.To]=next;previous[arc.To]=u;queue.Enqueue(arc.To,next);}}
    }return(dist,previous);
   }
-  var remaining=Enumerable.Range(1,stops.Length).ToList();var planned=new List<StreetStop>();var path=new List<double[]>();int current=pointNodes[0];double total=0;
-  path.Add(Wgs(coordinates[current]));
-  while(remaining.Count>0){
-   var (dist,prev)=Dijkstra(current);int target=remaining.OrderBy(p=>dist[pointNodes[p]]).ThenBy(p=>all[p].Id).First();var dest=pointNodes[target];
-   Require(double.IsFinite(dist[dest]),$"No hay recorrido vial hacia la orden {all[target].Id}. La red está desconectada o el sentido de circulación impide llegar. No se dibujó un atajo entre lotes.");
-   var leg=new List<int>();for(int node=dest;node!=current;node=prev[node]){Require(node>=0,"Trayecto vial incompleto.");leg.Add(node);}leg.Reverse();path.AddRange(leg.Select(n=>Wgs(coordinates[n])));
-   total+=dist[dest];planned.Add(new(all[target].Id,all[target].Latitude,all[target].Longitude,planned.Count+1,dist[dest],attachments[target].distance));current=dest;remaining.Remove(target);
+  var searches=new Dictionary<int,(double[] dist,int[] previous)>();
+  (double[] dist,int[] previous) Search(int point){var node=pointNodes[point];if(!searches.TryGetValue(node,out var tree)){tree=Dijkstra(node);searches[node]=tree;}return tree;}
+  var exact=stops.Length<=ExactStopLimit;int[] visitOrder;
+  if(exact){
+   // Asymmetric metric closure: unreachable pairs remain infinity. A one-way network
+   // can have a valid open tour even when not every pair is mutually reachable.
+   var distances=new double[all.Length,all.Length];
+   for(int from=0;from<all.Length;from++){var tree=Search(from);for(int to=0;to<all.Length;to++)distances[from,to]=tree.dist[pointNodes[to]];}
+   visitOrder=ShortestOpenOrder(distances);
+  }else{
+   var remaining=Enumerable.Range(1,stops.Length).ToList();var approximate=new List<int>();int from=0;
+   while(remaining.Count>0){var tree=Search(from);var target=remaining.OrderBy(p=>tree.dist[pointNodes[p]]).ThenBy(p=>all[p].Id).First();Require(double.IsFinite(tree.dist[pointNodes[target]]),"No hay recorrido vial para todas las paradas. Revise conexiones y sentidos de las vías.");approximate.Add(target);remaining.Remove(target);from=target;}
+   visitOrder=approximate.ToArray();
   }
-  return new(hash,path.ToArray(),planned.ToArray(),total,["Dijkstra calcula cada tramo sobre Vías. El orden de visitas es una heurística por cercanía vial; no garantiza el mínimo global.","El trazado termina en la vía más cercana. El acceso final al medidor se muestra por separado; no es una vía vehicular."]);
+  var planned=new List<StreetStop>();var path=new List<double[]>{Wgs(coordinates[pointNodes[0]])};int currentPoint=0;double total=0;
+  foreach(var target in visitOrder){
+   var (dist,prev)=Search(currentPoint);var current=pointNodes[currentPoint];var dest=pointNodes[target];
+   Require(double.IsFinite(dist[dest]),"Tramo vial inaccesible; no se dibujó un atajo entre lotes.");
+   var leg=new List<int>();for(int node=dest;node!=current;node=prev[node]){Require(node>=0,"Trayecto vial incompleto.");leg.Add(node);}leg.Reverse();path.AddRange(leg.Select(n=>Wgs(coordinates[n])));
+   total+=dist[dest];planned.Add(new(all[target].Id,all[target].Latitude,all[target].Longitude,planned.Count+1,dist[dest],attachments[target].distance));currentPoint=target;
+  }
+  var method=exact?"DIJKSTRA_HELD_KARP_OPEN_V1":"DIJKSTRA_NEAREST_OPEN_V1";
+  var description=exact?$"Orden de menor distancia para estas {stops.Length} paradas, según los caminos registrados. Parte del punto elegido y termina en el último medidor; no incluye regreso al inicio.":$"Orden aproximado por cercanía vial: supera {ExactStopLimit} paradas. No garantiza la distancia mínima total.";
+  return new(hash,path.ToArray(),planned.ToArray(),total,[description,"El trazado termina en la vía más cercana. El acceso final al medidor se muestra por separado; no es una vía vehicular. No considera tráfico, cierres ni obstáculos ausentes del SIG."]){OptimizationMethod=method,IsOptimalOrder=exact};
+ }
+
+ // Held–Karp for a fixed origin and a free endpoint. dp[mask,last] is the shortest
+ // road distance after visiting exactly mask and ending at last; no closing edge.
+ static int[] ShortestOpenOrder(double[,] distances){
+  int count=distances.GetLength(0)-1;Require(count is >0 and <=ExactStopLimit,"Cantidad fuera del cálculo exacto.");
+  int states=1<<count;var costs=Enumerable.Repeat(double.PositiveInfinity,states*count).ToArray();var previous=Enumerable.Repeat(-1,states*count).ToArray();
+  for(int last=0;last<count;last++)costs[(1<<last)*count+last]=distances[0,last+1];
+  for(int mask=1;mask<states;mask++)for(int last=0;last<count;last++){
+   if((mask&(1<<last))==0)continue;var cost=costs[mask*count+last];if(!double.IsFinite(cost))continue;
+   for(int next=0;next<count;next++){
+    if((mask&(1<<next))!=0)continue;var value=cost+distances[last+1,next+1];int index=(mask|(1<<next))*count+next;
+    if(value<costs[index]){costs[index]=value;previous[index]=last;}
+   }
+  }
+  int full=states-1,end=-1;double best=double.PositiveInfinity;
+  for(int last=0;last<count;last++)if(costs[full*count+last]<best){best=costs[full*count+last];end=last;}
+  Require(end>=0,"No existe un recorrido vial que visite todas las paradas desde la partida elegida. Revise la red y los sentidos de circulación; no se dibujó un atajo.");
+  var order=new int[count];int remaining=full;
+  for(int position=count-1;position>=0;position--){order[position]=end+1;var prior=previous[remaining*count+end];remaining^=1<<end;end=prior;}
+  return order;
  }
 }

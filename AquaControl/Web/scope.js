@@ -29,7 +29,7 @@ async function existingAssignmentsPage(){
  localMap.on('click',e=>{origin=e.latlng;invalidate();if(originMarker)originMarker.setLatLng(origin);else originMarker=L.circleMarker(origin,{radius:9,color:'#103f46',fillColor:'#fff',fillOpacity:1}).addTo(localMap).bindPopup('Punto de partida');$('#plan-origin').textContent=`Inicio: ${origin.lat.toFixed(6)}, ${origin.lng.toFixed(6)}`;});
  $('#route-form').onsubmit=async e=>{
   e.preventDefault();if(!origin){$('#plan-status').textContent='Marque primero el punto de partida en el mapa.';return;}
-  const button=e.submitter;button.disabled=true;invalidate();$('#plan-status').textContent='Calculando Dijkstra sobre las vías SIG…';
+  const button=e.submitter;button.disabled=true;invalidate();$('#plan-status').textContent='Calculando el orden de visitas y el recorrido por vías…';
   try{
    const request={operatorId:Number($('#plan-operator').value),kind:$('#plan-kind').value,additionalCount:Number($('#plan-count').value),startLatitude:origin.lat,startLongitude:origin.lng,travelMode:$('#plan-mode').value};
    const result=await api('/routes/preview','POST',request);if(map!==localMap)return;preview=result;
@@ -38,7 +38,7 @@ async function existingAssignmentsPage(){
     const order=result.orders.find(o=>o.id===s.orderId);L.marker([s.latitude,s.longitude],{icon:L.divIcon({className:'route-stop',html:String(s.sequence),iconSize:[28,28],iconAnchor:[14,14]})}).addTo(routeLayer).bindPopup(`<strong>${s.sequence}. ${esc(order?.client)}</strong><br>${esc(order?.number)}`);
    });
    const bounds=L.latLngBounds(path.concat(result.network.stops.map(s=>[s.latitude,s.longitude])));if(bounds.isValid())localMap.fitBounds(bounds,{padding:[35,35],maxZoom:17});
-   $('#plan-status').textContent=`${result.orders.length} paradas · ${(result.network.distanceMeters/1000).toFixed(2)} km por vías. Revise y guarde la asignación.`;
+   $('#plan-status').textContent=`${result.network.isOptimalOrder?'Recorrido de menor distancia':'Recorrido aproximado'} · ${result.orders.length} paradas · ${(result.network.distanceMeters/1000).toFixed(2)} km por vías. Revise y guarde la asignación.`;
    $('#plan-result').innerHTML=card('Recorrido calculado',`<div class="card-body">${result.network.warnings.map(w=>`<p class="notice">${esc(w)}</p>`).join('')}</div>`+table(result.orders,[col('sequence','Parada'),col('client','Cliente'),col('number','Orden'),{label:'Tramo vial',render:r=>Math.round(r.distanceMeters)+' m'},{label:'Acceso al medidor',render:r=>Math.round(r.accessMeters)+' m'},{label:'Estado',render:r=>badge(r.status)}]));$('#plan-save').disabled=false;
   }catch(error){$('#plan-status').textContent=error.message;}finally{button.disabled=false;}
  };
