@@ -12,6 +12,7 @@ async function operationalDashboardPage(){
 }
 function scopeBaseMap(id){
  const instance=L.map(id).setView([-16.38,-60.96],14);map=instance;instance._aquaBaseStyles=true;
+ instance.attributionControl.addAttribution('Referencias UAGRM: <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">© OpenStreetMap contributors</a>');
  const tiles=(service)=>L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/'+service+'/MapServer/tile/{z}/{y}/{x}',{attribution:'Tiles © Esri',maxZoom:19});
  const bases={'Sin fondo':L.layerGroup(),'Calles':tiles('World_Street_Map'),'Satélite':tiles('World_Imagery'),'Topográfico':tiles('World_Topo_Map')};bases.Calles.addTo(instance);L.control.layers(bases,{}, {collapsed:true}).addTo(instance);L.control.scale({imperial:false}).addTo(instance);
  return instance;

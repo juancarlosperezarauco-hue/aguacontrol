@@ -26,6 +26,10 @@ var bridge=new StreetGraph([Line([0,0],[.001,0]) with{Bridge="1"},Line([.0005,-.
 Reject(()=>bridge.Plan(new(0,0,0),[new(1,.001,.0005)],"VEHICULO"),"No convierte cruce bajo puente en una intersección");
 var ordered=intersection.Plan(new(0,0,0),[new(9,.001,.0005),new(2,0,.0005)],"VEHICULO");
 Check(ordered.Stops[0].OrderId==2&&ordered.Stops[1].Sequence==2,"Ordena y numera por distancia vial");
+var campus=new StreetGraph([Line([0,0],[.001,0]) with{PedestrianOnly=true}]);
+Check(campus.Plan(new(0,0,0),[new(1,0,.001)],"A_PIE").DistanceMeters>100,"Senderos del campus admiten recorridos a pie");
+Reject(()=>campus.Plan(new(0,0,0),[new(1,0,.001)],"VEHICULO"),"No envía vehículos por senderos peatonales");
+Reject(()=>campus.Plan(new(0,0,0),[new(1,0,.001)],"MOTO"),"No envía motos por senderos peatonales");
 if(args.Contains("--real-network")){
  var options=new DbContextOptionsBuilder<AquaDb>().UseSqlServer("Server=np:\\\\.\\pipe\\sql\\query;Database=AquaControlDev;Integrated Security=true;Encrypt=false;TrustServerCertificate=true",o=>o.UseNetTopologySuite()).Options;
  await using var db=new AquaDb(options);

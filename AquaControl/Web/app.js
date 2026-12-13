@@ -130,14 +130,14 @@ async function mapPage(){
  localMap._aquaBaseStyles=true;
   const baseMaps={
    'Sin fondo':L.layerGroup(),
-   'Vista clara':L.tileLayer('https://{s}.basemaps.cartocdn.com/light_all/{z}/{x}/{y}{r}.png',{attribution:'© OpenStreetMap © CARTO',maxZoom:20}),
-   'Vista oscura':L.tileLayer('https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png',{attribution:'© OpenStreetMap © CARTO',maxZoom:20}),
+   'Vista clara':L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/{z}/{y}/{x}',{attribution:'Tiles © Esri y colaboradores',maxZoom:20,maxNativeZoom:16}),
+   'Vista oscura':L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/{z}/{y}/{x}',{attribution:'Tiles © Esri y colaboradores',maxZoom:20,maxNativeZoom:16,className:'aqua-map-dark'}),
    'Satélite':L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}',{attribution:'Tiles © Esri',maxZoom:19}),
-   'Topográfico':L.tileLayer('https://{s}.tile.opentopomap.org/{z}/{x}/{y}.png',{attribution:'© OpenStreetMap, © OpenTopoMap',maxZoom:17})
+   'Topográfico':L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Topo_Map/MapServer/tile/{z}/{y}/{x}',{attribution:'Tiles © Esri y colaboradores, © OpenStreetMap contributors',maxZoom:19,maxNativeZoom:16})
   };
   baseMaps['Vista clara'].addTo(localMap);
   L.control.layers(baseMaps,{}, {position:'topright',collapsed:false}).addTo(localMap);
- localMap.attributionControl.addAttribution('Cartografía SIG suministrada · WGS84');
+ localMap.attributionControl.addAttribution('Cartografía SIG suministrada · WGS84 · Referencias UAGRM: <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">© OpenStreetMap contributors</a>');
  L.control.scale({imperial:false}).addTo(localMap);
  const layers={},colors={blocks:'#809f9d',lots:'#baa764',roads:'#6f95b0',codes:'#116d72'};const meterUserLayer=L.layerGroup().addTo(localMap);let highlight,poiLayer;
  let controller=0,debounce;

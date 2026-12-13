@@ -16,12 +16,12 @@ public class StreetNetwork(AquaDb db):IStreetNetwork {
   Require(roads.Count>0,"Importe la capa Vías antes de calcular recorridos.");
   Require(roads.All(x=>x.Geom!.SRID==4326&&x.Geom.IsValid),"Existen vías inválidas o con SRID distinto de 4326. Revise el diagnóstico SIG.");
   var hash=Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(string.Join('|',roads.Select(r=>$"{r.Id}:{Convert.ToHexString(r.Geom!.AsBinary())}:{r.OriginalJson}")))));
-  return new StreetGraph(roads.SelectMany(r=>Lines(r.Geom!).Select(line=>new StreetLine(line.Coordinates,Tag(r.OriginalJson,"oneway"),Tag(r.OriginalJson,"bridge"),Tag(r.OriginalJson,"tunnel")))).ToArray()).Plan(start,stops,mode,hash);
+  return new StreetGraph(roads.SelectMany(r=>Lines(r.Geom!).Select(line=>new StreetLine(line.Coordinates,Tag(r.OriginalJson,"oneway"),Tag(r.OriginalJson,"bridge"),Tag(r.OriginalJson,"tunnel"),Tag(r.OriginalJson,"highway") is "footway" or "path" or "pedestrian" or "steps"))).ToArray()).Plan(start,stops,mode,hash);
  }
  static string Tag(string json,string key){try{using var d=JsonDocument.Parse(json);return d.RootElement.TryGetProperty(key,out var v)?v.ToString():"";}catch{return "";}}
  static IEnumerable<LineString> Lines(Geometry g){if(g is LineString l)yield return l;else if(g is GeometryCollection m)for(int i=0;i<m.NumGeometries;i++)foreach(var line in Lines(m.GetGeometryN(i)))yield return line;}
 }
-public record StreetLine(Coordinate[] Coordinates,string OneWay="0",string Bridge="0",string Tunnel="0");
+public record StreetLine(Coordinate[] Coordinates,string OneWay="0",string Bridge="0",string Tunnel="0",bool PedestrianOnly=false);
 
 // Coordinates are projected locally to metres before noding. Each edge retains its source direction.
 // Grade-separated interiors stay in separate graphs; bridge/tunnel endpoints join the surface graph.
@@ -38,7 +38,7 @@ public class StreetGraph(StreetLine[] source) {
   double[] Wgs(Coordinate c)=>[lon0+c.X/Earth/cos*180/Math.PI,lat0+c.Y/Earth*180/Math.PI];
   var segments=new List<Segment>();var endpoints=new HashSet<(long,long)>();
   (long,long) Key(Coordinate c)=>((long)Math.Round(c.X*10),(long)Math.Round(c.Y*10));
-  foreach(var group in source.GroupBy(s=>s.Bridge is "1" or "yes"?"bridge":s.Tunnel is "1" or "yes"?"tunnel":"ground")){
+  foreach(var group in source.Where(s=>mode=="A_PIE"||!s.PedestrianOnly).GroupBy(s=>s.Bridge is "1" or "yes"?"bridge":s.Tunnel is "1" or "yes"?"tunnel":"ground")){
    var strings=new List<ISegmentString>();
    foreach(var road in group){
     var coords=road.Coordinates.Select(Project).ToArray();if(coords.Length<2)continue;
